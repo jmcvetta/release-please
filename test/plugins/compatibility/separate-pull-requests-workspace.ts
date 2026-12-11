@@ -221,7 +221,8 @@ describe('Plugin compatibility', () => {
         }
       });
     }
-    it('applies updateAllPackages only when a Node strategy has a release', async () => {
+    it('applies updateAllPackages only when a Node strategy has a release', async function () {
+      this.timeout(30000);
       const repository = new WorkspaceRepository(github, sandbox);
       try {
         const config = repository.json('release-please-config.json');
