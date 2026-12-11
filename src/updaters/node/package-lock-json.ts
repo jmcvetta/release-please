@@ -32,9 +32,18 @@ type LockFileV2 = {
 export class PackageLockJson implements Updater {
   version?: Version;
   versionsMap?: VersionsMap;
-  constructor(options: Partial<UpdateOptions>) {
+  private workspacePackage?: string;
+  private updatePeerDependencies: boolean;
+  constructor(
+    options: Partial<UpdateOptions> & {
+      workspacePackage?: string;
+      updatePeerDependencies?: boolean;
+    }
+  ) {
     this.version = options.version;
     this.versionsMap = options.versionsMap;
+    this.workspacePackage = options.workspacePackage;
+    this.updatePeerDependencies = options.updatePeerDependencies ?? true;
   }
   updateContent(content: string, logger: Logger = defaultLogger): string {
     const parsed = JSON.parse(content) as LockFileV2;
@@ -50,7 +59,11 @@ export class PackageLockJson implements Updater {
 
       if (this.versionsMap) {
         this.versionsMap.forEach((version, name) => {
+          if (this.workspacePackage && name !== this.workspacePackage) return;
           let pkg = parsed.packages['node_modules/' + name];
+          if (!pkg && parsed.packages['']?.name === name) {
+            pkg = parsed.packages[''];
+          }
           if (!pkg) {
             return;
           }
@@ -71,7 +84,7 @@ export class PackageLockJson implements Updater {
           if (pkg.devDependencies) {
             updateDependencies(pkg.devDependencies, this.versionsMap!);
           }
-          if (pkg.peerDependencies) {
+          if (pkg.peerDependencies && this.updatePeerDependencies) {
             updateDependencies(pkg.peerDependencies, this.versionsMap!);
           }
           if (pkg.optionalDependencies) {
@@ -85,6 +98,8 @@ export class PackageLockJson implements Updater {
         if (!obj.name) {
           continue;
         }
+        if (this.workspacePackage && obj.name !== this.workspacePackage)
+          continue;
 
         const ver = this.versionsMap.get(obj.name);
         if (ver) {

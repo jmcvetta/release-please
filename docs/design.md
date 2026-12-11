@@ -268,6 +268,56 @@ The first is the `preconfigure` hook, which allows making changes to a `Strategy
 configuration. The second is the `run` (post-processor) hook, which allows making changes
 to candidate release pull requests before they are created.
 
+With `node-workspace` in separate-PR mode (`merge: false`), each candidate owns
+only its component's manifest entry and root lockfile package version. The
+plugin compares proposed and released dependency versions with the versions
+already consumed by each dependent release. Concrete dependency ranges,
+dependency release notes, and the package files at the dependent's release SHA
+provide that history. Release notes matter for `workspace:*`, `workspace:^`,
+`workspace:~`, `file:`, and `link:`: these declarations do not record a version,
+and a consumer can be released before the library version named in its notes.
+Local paths are never interpreted as semantic versions. `file:` and `link:`
+dependencies form workspace edges only when their keys name configured workspace
+packages. Their declarations remain unchanged in package files and lockfiles.
+`npm:` registry aliases are excluded in separate mode even when their keys
+match workspace package names, because the alias can resolve to another package.
+Combined-mode graph behavior is unchanged.
+
+When configured packages share a `changelogPath`, the plugin scopes versioned
+sections to one writer using the component tag in the heading or compare link.
+For headings without a component tag, it uses release tags only when every
+writer has component tags and the version identifies a single writer. If
+ownership is ambiguous, acknowledgment falls back to release notes and the
+consumer's package state.
+When scanning a component-specific changelog, a later unversioned level-two
+heading ends the release section, so notes below it cannot acknowledge a
+dependency update.
+
+The workspace pass also runs without a new Node candidate. A library that was
+released first can therefore keep its pending consumers current. In separate
+mode, `updateAllPackages` applies only when a Node strategy proposes a release;
+without one, only consumers with pending dependency updates are selected. A
+consumer that already acknowledged that library version does not receive
+another dependency-only release. Versions already available at the consumer's latest
+release are also acknowledged, so an old release outside a concrete range does
+not force dependency-only releases on every run. Independent releasable
+commits still create releases.
+
+The latest recorded note for a dependency is the consumer's current record. If
+that note names a version newer than the dependency's proposed or released
+version, the proposed version was not released, and the consumer receives a
+dependency-only release that declares the available version. The plugin reads
+dependency history only when it can change the result: the changelog when the
+latest release notes do not record every dependency, and a dependency package
+file at the consumer's release SHA when the declaration or notes do not already
+cover the current dependency version. A historic package file with no valid
+version is ignored. When no Node strategy proposes a release, a configured Node
+path without a `package.json` is skipped with a warning.
+
+In combined mode, a package with its own `separate-pull-requests` setting
+receives only its own manifest entry. Only the merged pull request receives the
+complete set of workspace manifest updates.
+
 ### Configuration schemas
 
 We provide JSON-schema representations of both the manifest config and manifest versions
