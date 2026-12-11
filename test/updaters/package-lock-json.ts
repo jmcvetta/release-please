@@ -16,6 +16,7 @@ import {readFileSync} from 'fs';
 import {resolve} from 'path';
 import * as snapshot from 'snap-shot-it';
 import {describe, it} from 'mocha';
+import {expect} from 'chai';
 import {PackageLockJson} from '../../src/updaters/node/package-lock-json';
 import {Version} from '../../src/version';
 
@@ -79,6 +80,53 @@ describe('PackageLockJson', () => {
       });
       const newContent = packageJson.updateContent(oldContent);
       snapshot(newContent.replace(/\r\n/g, '\n'));
+    });
+    it('updates dependency maps on the root workspace package', () => {
+      const oldContent = JSON.stringify({
+        name: 'release-please-root',
+        version: '1.0.0',
+        lockfileVersion: 3,
+        packages: {
+          '': {
+            name: 'release-please-root',
+            version: '1.0.0',
+            dependencies: {'release-please-foo': '^1.0.0'},
+            devDependencies: {'release-please-foo': '~1.0.0'},
+            peerDependencies: {'release-please-foo': '>=1.0.0'},
+            optionalDependencies: {'release-please-foo': '1.0.0'},
+          },
+          'node_modules/release-please-foo': {
+            name: 'release-please-foo',
+            version: '1.0.0',
+          },
+        },
+      });
+      const packageJson = new PackageLockJson({
+        workspacePackage: 'release-please-root',
+        versionsMap: new Map([
+          ['release-please-root', new Version(1, 1, 0)],
+          ['release-please-foo', new Version(2, 0, 0)],
+        ]),
+      });
+
+      const updated = JSON.parse(packageJson.updateContent(oldContent));
+
+      expect(updated.packages[''].version).to.equal('1.1.0');
+      expect(updated.packages[''].dependencies['release-please-foo']).to.equal(
+        '^2.0.0'
+      );
+      expect(
+        updated.packages[''].devDependencies['release-please-foo']
+      ).to.equal('~2.0.0');
+      expect(
+        updated.packages[''].peerDependencies['release-please-foo']
+      ).to.equal('>=2.0.0');
+      expect(
+        updated.packages[''].optionalDependencies['release-please-foo']
+      ).to.equal('2.0.0');
+      expect(
+        updated.packages['node_modules/release-please-foo'].version
+      ).to.equal('1.0.0');
     });
   });
 });

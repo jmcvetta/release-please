@@ -54,6 +54,9 @@ export class PackageLockJson implements Updater {
         this.versionsMap.forEach((version, name) => {
           if (this.workspacePackage && name !== this.workspacePackage) return;
           let pkg = parsed.packages['node_modules/' + name];
+          if (!pkg && parsed.packages['']?.name === name) {
+            pkg = parsed.packages[''];
+          }
           if (!pkg) {
             return;
           }
