@@ -33,10 +33,17 @@ export class PackageLockJson implements Updater {
   version?: Version;
   versionsMap?: VersionsMap;
   private workspacePackage?: string;
-  constructor(options: Partial<UpdateOptions> & {workspacePackage?: string}) {
+  private updatePeerDependencies: boolean;
+  constructor(
+    options: Partial<UpdateOptions> & {
+      workspacePackage?: string;
+      updatePeerDependencies?: boolean;
+    }
+  ) {
     this.version = options.version;
     this.versionsMap = options.versionsMap;
     this.workspacePackage = options.workspacePackage;
+    this.updatePeerDependencies = options.updatePeerDependencies ?? true;
   }
   updateContent(content: string, logger: Logger = defaultLogger): string {
     const parsed = JSON.parse(content) as LockFileV2;
@@ -77,7 +84,7 @@ export class PackageLockJson implements Updater {
           if (pkg.devDependencies) {
             updateDependencies(pkg.devDependencies, this.versionsMap!);
           }
-          if (pkg.peerDependencies) {
+          if (pkg.peerDependencies && this.updatePeerDependencies) {
             updateDependencies(pkg.peerDependencies, this.versionsMap!);
           }
           if (pkg.optionalDependencies) {

@@ -103,6 +103,7 @@ describe('PackageLockJson', () => {
       });
       const packageJson = new PackageLockJson({
         workspacePackage: 'release-please-root',
+        updatePeerDependencies: true,
         versionsMap: new Map([
           ['release-please-root', new Version(1, 1, 0)],
           ['release-please-foo', new Version(2, 0, 0)],
@@ -127,6 +128,36 @@ describe('PackageLockJson', () => {
       expect(
         updated.packages['node_modules/release-please-foo'].version
       ).to.equal('1.0.0');
+    });
+    it('preserves root peer dependencies when workspace peer updates are disabled', () => {
+      const oldContent = JSON.stringify({
+        lockfileVersion: 3,
+        packages: {
+          '': {
+            name: 'release-please-root',
+            version: '1.0.0',
+            devDependencies: {'release-please-foo': '^1.0.0'},
+            peerDependencies: {'release-please-foo': '^1.0.0'},
+          },
+        },
+      });
+      const packageJson = new PackageLockJson({
+        workspacePackage: 'release-please-root',
+        updatePeerDependencies: false,
+        versionsMap: new Map([
+          ['release-please-root', new Version(1, 1, 0)],
+          ['release-please-foo', new Version(2, 0, 0)],
+        ]),
+      });
+
+      const updated = JSON.parse(packageJson.updateContent(oldContent));
+
+      expect(
+        updated.packages[''].devDependencies['release-please-foo']
+      ).to.equal('^2.0.0');
+      expect(
+        updated.packages[''].peerDependencies['release-please-foo']
+      ).to.equal('^1.0.0');
     });
   });
 });

@@ -233,6 +233,7 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
           update.updater = new PackageLockJson({
             version: newVersion,
             versionsMap: updatedVersions,
+            updatePeerDependencies: this.updatePeerDependencies,
           });
         } else if (update.updater instanceof Changelog) {
           if (dependencyNotes) {
@@ -388,6 +389,7 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
           version: pkg.path === '.' ? candidate.pullRequest.version : undefined,
           versionsMap: this.versionsForPackage(pkg, _updatedVersions),
           workspacePackage: pkg.name,
+          updatePeerDependencies: this.updatePeerDependencies,
         });
         const existing = candidate.pullRequest.updates.find(
           update => update.path === 'package-lock.json'
@@ -431,6 +433,7 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
       createIfMissing: false,
       updater: new PackageLockJson({
         versionsMap: _updatedVersions,
+        updatePeerDependencies: this.updatePeerDependencies,
       }),
     });
 
