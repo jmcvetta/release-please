@@ -303,6 +303,17 @@ release are also acknowledged, so an old release outside a concrete range does
 not force dependency-only releases on every run. Independent releasable
 commits still create releases.
 
+The latest recorded note for a dependency is the consumer's current record. If
+that note names a version newer than the dependency's proposed or released
+version, the proposed version was not released, and the consumer receives a
+dependency-only release that declares the available version. The plugin reads
+dependency history only when it can change the result: the changelog when the
+latest release notes do not record every dependency, and a dependency package
+file at the consumer's release SHA when the declaration or notes do not already
+cover the current dependency version. A historic package file with no valid
+version is ignored. When no Node strategy proposes a release, a configured Node
+path without a `package.json` is skipped with a warning.
+
 In combined mode, a package with its own `separate-pull-requests` setting
 receives only its own manifest entry. Only the merged pull request receives the
 complete set of workspace manifest updates.

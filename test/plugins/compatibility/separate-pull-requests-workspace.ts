@@ -399,6 +399,132 @@ describe('Plugin compatibility', () => {
         repository.dispose();
       }
     });
+    // Historic package files with invalid content must not stop the run.
+    for (const content of [
+      '{"name":"c"}',
+      '{"name":"c","version":"next"}',
+      '{',
+    ]) {
+      it(`ignores invalid historic dependency package content ${content}`, async () => {
+        const repository = new WorkspaceRepository(
+          github,
+          sandbox,
+          '^1.0.0',
+          true,
+          ['autorelease: pending'],
+          '2.0.0'
+        );
+        try {
+          const original = repository.git(
+            'show',
+            'HEAD:packages/c/package.json'
+          );
+          repository.write('packages/c/package.json', content);
+          repository.commit('chore: replace library package file');
+          const sha = repository.git('rev-parse', 'HEAD');
+          for (const release of repository.releases) {
+            if (/^[ab]-/.test(release.tagName)) release.sha = sha;
+          }
+          repository.write('packages/c/package.json', original);
+          repository.commit('chore: restore library package file');
+          repository.change('c', 'feat: add library feature');
+          const candidates = await (
+            await repository.manifest()
+          ).buildPullRequests();
+          expect(
+            candidates
+              .map(candidate => candidate.body.releaseData[0].component)
+              .sort()
+          ).to.eql(['a', 'b', 'c']);
+        } finally {
+          repository.dispose();
+        }
+      });
+    }
+    // A recorded dependency version that is never released must not remain declared.
+    for (const range of ['workspace:^', '^1.0.0']) {
+      it(`replaces an unreleased recorded dependency version with ${range}`, async function () {
+        this.timeout(30000);
+        const repository = new WorkspaceRepository(github, sandbox, range);
+        try {
+          repository.change('c', 'feat!: replace library interface');
+          await (await repository.manifest()).createPullRequests();
+          expect(repository.open('a').body).to.include('2.0.0');
+          repository.merge(repository.open('a'));
+          await (await repository.manifest()).createReleases();
+          const config = repository.json('release-please-config.json');
+          config.packages['packages/c']['release-as'] = '1.1.0';
+          repository.write(
+            'release-please-config.json',
+            JSON.stringify(config)
+          );
+          repository.commit('chore: release the library as 1.1.0');
+          await (await repository.manifest()).createPullRequests();
+          expect(repository.open('c').title).to.include('1.1.0');
+          const consumer = repository.open('a');
+          expect(consumer.body).to.include('c bumped');
+          expect(consumer.body).to.include('1.1.0');
+          expect(
+            repository.json('packages/a/package.json', consumer.headBranchName)
+              .dependencies.c
+          ).to.equal(range === '^1.0.0' ? '^1.1.0' : range);
+        } finally {
+          repository.dispose();
+        }
+      });
+    }
+    // Local path declarations keep their protocol, so notes record only the version.
+    for (const range of ['file:../c', 'link:../c']) {
+      it(`records versions for ${range} dependency notes`, async () => {
+        const repository = new WorkspaceRepository(github, sandbox, range);
+        try {
+          repository.change('c', 'feat: add library feature');
+          await (await repository.manifest()).createPullRequests();
+          const body = repository.open('a').body;
+          expect(body).to.include('c bumped to 1.1.0');
+          expect(body).not.to.include('bumped from');
+        } finally {
+          repository.dispose();
+        }
+      });
+    }
+    // An idle run reads no history that cannot change its result.
+    it('skips historic reads that cannot change an idle run', async () => {
+      const repository = new WorkspaceRepository(github, sandbox, '^1.0.0');
+      try {
+        const reads = github.getFileContentsOnBranch as sinon.SinonStub;
+        reads.resetHistory();
+        expect(await (await repository.manifest()).buildPullRequests()).to.eql(
+          []
+        );
+        expect(
+          reads
+            .getCalls()
+            .filter(call => call.args[1] !== 'main')
+            .map(call => call.args[0])
+            .filter(path => path === 'packages/c/package.json')
+        ).to.eql([]);
+      } finally {
+        repository.dispose();
+      }
+    });
+    // A Node path without a package file must not block other releases.
+    it('skips a missing package file when no Node release is proposed', async () => {
+      const repository = new WorkspaceRepository(github, sandbox);
+      try {
+        repository.git('rm', '--quiet', 'packages/unrelated/package.json');
+        repository.commit('chore: remove unrelated package file');
+        repository.change('simple', 'fix: independent simple change');
+        const candidates = await (
+          await repository.manifest()
+        ).buildPullRequests();
+        expect(
+          candidates.map(candidate => candidate.body.releaseData[0].component)
+        ).to.eql(['simple']);
+      } finally {
+        repository.dispose();
+      }
+    });
     // A registry alias must not release consumers of an unrelated registry package.
     it('excludes registry aliases whose key matches a workspace package', async () => {
       const repository = new WorkspaceRepository(

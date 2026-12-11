@@ -44,6 +44,7 @@ import {PatchVersionUpdate} from '../versioning-strategy';
 import * as semver from 'semver';
 import {FileNotFoundError} from '../errors';
 import {TagName} from '../util/tag-name';
+import {GitHubFileContents} from '@google-automations/git-file-utils';
 
 interface ParsedPackageJson {
   name: string;
@@ -84,6 +85,7 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
   private releasesByPath: Record<string, Release> = {};
   private candidatesByPackage: Record<string, CandidateReleasePullRequest> = {};
   private acknowledgedVersions = new Map<string, VersionsMap>();
+  private recordedVersions = new Map<string, VersionsMap>();
   private dependencyVersions: VersionsMap = new Map();
   private packagesByPath = new Map<string, Package>();
   private componentTagVersionsByComponent = new Map<string, Set<string>>();
@@ -158,10 +160,26 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
         this.logger.debug(
           `No candidate pull request for path: ${path} - inspect package from ${packagePath}`
         );
-        const contents = await this.github.getFileContentsOnBranch(
-          packagePath,
-          this.targetBranch
-        );
+        let contents: GitHubFileContents;
+        try {
+          contents = await this.github.getFileContentsOnBranch(
+            packagePath,
+            this.targetBranch
+          );
+        } catch (error) {
+          // A refresh pass without Node candidates must not fail other releases.
+          if (
+            this.merge ||
+            candidates.length > 0 ||
+            !(error instanceof FileNotFoundError)
+          ) {
+            throw error;
+          }
+          this.logger.warn(
+            `Skipping ${path}: ${packagePath} not found on ${this.targetBranch}`
+          );
+          continue;
+        }
         const packageJson: ParsedPackageJson = JSON.parse(
           contents.parsedContent
         );
@@ -463,6 +481,7 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
     }
 
     this.acknowledgedVersions.clear();
+    this.recordedVersions.clear();
     this.componentTagVersionsByComponent.clear();
     this.componentTagVersionsLoaded = false;
     this.componentByPath.clear();
@@ -480,13 +499,14 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
         }
       }
       for (const [name, {value: pkg, deps}] of graph) {
+        if (deps.length === 0) continue;
         const versions: VersionsMap = new Map();
-        const noteVersions = this.dependencyNoteVersions(
-          await this.acknowledgmentNotes(
-            pkg,
-            this.componentByPath.get(pkg.path) || ''
-          )
+        const noteVersions = await this.acknowledgmentNoteVersions(
+          pkg,
+          this.componentByPath.get(pkg.path) || '',
+          deps
         );
+        this.recordedVersions.set(name, noteVersions);
         for (const dep of deps) {
           versions.set(
             dep,
@@ -542,12 +562,7 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
         if (
           deps.some(dep => {
             const target = this.dependencyVersions.get(dep);
-            const acknowledged = this.acknowledgedVersions.get(name)?.get(dep);
-            if (!target) return false;
-            return (
-              acknowledged &&
-              semver.gt(target.toString(), acknowledged.toString())
-            );
+            return !!target && this.needsDependencyUpdate(name, dep, target);
           })
         ) {
           selected.add(name);
@@ -587,16 +602,34 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
     if (ownVersion) result.set(pkg.name, ownVersion);
     for (const dep of Object.keys(this.combineDeps(pkg))) {
       const target = versions.get(dep);
-      const acknowledged = this.acknowledgedVersions.get(pkg.name)?.get(dep);
-      if (
-        target &&
-        acknowledged &&
-        semver.gt(target.toString(), acknowledged.toString())
-      ) {
+      if (target && this.needsDependencyUpdate(pkg.name, dep, target)) {
         result.set(dep, target);
       }
     }
     return result;
+  }
+
+  /**
+   * Reports whether a consumer must update its declaration of a dependency
+   * to the target version. This is true when the target is newer than the
+   * acknowledged version, or when the consumer's latest recorded dependency
+   * update names a version newer than the target. The second case occurs
+   * when a proposed dependency version is not released.
+   */
+  private needsDependencyUpdate(
+    consumer: string,
+    dependency: string,
+    target: Version
+  ): boolean {
+    const acknowledged = this.acknowledgedVersions
+      .get(consumer)
+      ?.get(dependency);
+    const recorded = this.recordedVersions.get(consumer)?.get(dependency);
+    return (
+      (!!acknowledged &&
+        semver.gt(target.toString(), acknowledged.toString())) ||
+      (!!recorded && semver.gt(recorded.toString(), target.toString()))
+    );
   }
 
   private changelogPathForPackage(path: string): string {
@@ -607,13 +640,24 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
       : posix.normalize(addPath(path, configuredPath));
   }
 
-  private async acknowledgmentNotes(
+  /**
+   * Returns the latest dependency version that the consumer's release notes
+   * and versioned changelog sections record for each dependency. The
+   * changelog is read only when the latest release notes do not record
+   * every dependency.
+   */
+  private async acknowledgmentNoteVersions(
     pkg: Package,
-    component: string
-  ): Promise<string> {
+    component: string,
+    deps: string[]
+  ): Promise<VersionsMap> {
     const release = this.releasesByPath[pkg.path];
-    if (!release) return '';
+    if (!release) return new Map();
     let notes = release.notes;
+    const releaseNoteVersions = this.dependencyNoteVersions(notes);
+    if (deps.every(dep => releaseNoteVersions.has(dep))) {
+      return releaseNoteVersions;
+    }
     if (release.sha) {
       const changelogPath = this.changelogPathForPackage(pkg.path);
       try {
@@ -632,7 +676,7 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
         if (!(error instanceof FileNotFoundError)) throw error;
       }
     }
-    return notes;
+    return this.dependencyNoteVersions(notes);
   }
 
   private async loadComponentTagVersions(): Promise<void> {
@@ -707,6 +751,10 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
     return sections.join('\n');
   }
 
+  /**
+   * Parses dependency update notes. Notes are ordered newest first, so the
+   * first note for a dependency is its latest recorded version.
+   */
   private dependencyNoteVersions(notes: string): VersionsMap {
     const versions: VersionsMap = new Map();
     for (const line of notes.split('\n')) {
@@ -719,12 +767,9 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
           .replace(/^[~^<>= ]+/, '')
           .trim()
       );
-      if (recorded) {
-        const name = trimmed.slice(2, marker);
-        const existing = versions.get(name);
-        if (!existing || semver.gt(recorded, existing.toString())) {
-          versions.set(name, Version.parse(recorded));
-        }
+      const name = trimmed.slice(2, marker);
+      if (recorded && !versions.has(name)) {
+        versions.set(name, Version.parse(recorded));
       }
     }
     return versions;
@@ -750,18 +795,24 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
     if (versionless) {
       version = dependency.version;
     }
-    if (release?.sha) {
-      try {
-        const contents = await this.github.getFileContentsOnBranch(
-          addPath(dependency.path, 'package.json'),
-          release.sha
-        );
-        const released = JSON.parse(contents.parsedContent).version;
-        if (versionless || !version || semver.gt(released, version)) {
-          version = released;
-        }
-      } catch (error) {
-        if (!(error instanceof FileNotFoundError)) throw error;
+    // A historic version cannot exceed the current dependency version. Skip
+    // the read when the declaration or the recorded notes already cover it.
+    const current = semver.valid(dependency.version);
+    const covered =
+      !!current &&
+      (versionless
+        ? !!recordedVersion && semver.gte(recordedVersion.toString(), current)
+        : !!version && semver.gte(version, current));
+    if (release?.sha && !covered) {
+      const released = await this.releasedDependencyVersion(
+        dependency,
+        release.sha
+      );
+      if (
+        released &&
+        (versionless || !version || semver.gt(released, version))
+      ) {
+        version = released;
       }
     }
     if (
@@ -771,6 +822,35 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
       version = recordedVersion.toString();
     }
     return Version.parse(version ?? dependency.version);
+  }
+
+  /**
+   * Returns the dependency's package version at a consumer release SHA, or
+   * undefined when that package file is absent, malformed, or has no valid
+   * semantic version.
+   */
+  private async releasedDependencyVersion(
+    dependency: Package,
+    sha: string
+  ): Promise<string | undefined> {
+    const path = addPath(dependency.path, 'package.json');
+    let released: unknown;
+    try {
+      const contents = await this.github.getFileContentsOnBranch(path, sha);
+      released = JSON.parse(contents.parsedContent).version;
+    } catch (error) {
+      if (error instanceof FileNotFoundError) return undefined;
+      if (!(error instanceof SyntaxError)) throw error;
+      this.logger.warn(`Ignoring unparsable ${path} at ${sha}`);
+      return undefined;
+    }
+    const version =
+      typeof released === 'string' ? semver.valid(released) : null;
+    if (!version) {
+      this.logger.warn(`Ignoring invalid version in ${path} at ${sha}`);
+      return undefined;
+    }
+    return version;
   }
 
   protected inScope(candidate: CandidateReleasePullRequest): boolean {
@@ -842,7 +922,8 @@ function getChangelogDepsNotes(
       }
       const origDepVer = original[depType]?.[depName];
       const newVersionString = newVersionWithRange(origDepVer, newVersion);
-      if (currentDepVer.startsWith('workspace:')) {
+      // These declarations keep their protocol and record only the version.
+      if (/^(workspace|file|link):/.test(currentDepVer)) {
         depUpdates.push(`\n    * ${depName} bumped to ${newVersionString}`);
       } else if (newVersionString !== origDepVer) {
         depUpdates.push(
