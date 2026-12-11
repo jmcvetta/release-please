@@ -303,6 +303,10 @@ release are also acknowledged, so an old release outside a concrete range does
 not force dependency-only releases on every run. Independent releasable
 commits still create releases.
 
+In combined mode, a package with its own `separate-pull-requests` setting
+receives only its own manifest entry. Only the merged pull request receives the
+complete set of workspace manifest updates.
+
 ### Configuration schemas
 
 We provide JSON-schema representations of both the manifest config and manifest versions

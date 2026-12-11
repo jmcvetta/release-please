@@ -361,6 +361,44 @@ describe('Plugin compatibility', () => {
         }
       });
     }
+    // A per-package separate pull request in combined mode owns only its manifest entry.
+    it('scopes per-package separate pull requests in combined mode', async function () {
+      this.timeout(30000);
+      const repository = new WorkspaceRepository(
+        github,
+        sandbox,
+        'workspace:^',
+        false
+      );
+      try {
+        const config = repository.json('release-please-config.json');
+        config.packages['packages/c']['separate-pull-requests'] = true;
+        repository.write('release-please-config.json', JSON.stringify(config));
+        repository.commit('chore: release the library separately');
+        repository.change('c', 'feat: add library feature');
+        const base = repository.json('.release-please-manifest.json');
+        const candidates = await (
+          await repository.manifest()
+        ).buildPullRequests();
+        expect(candidates).lengthOf(2);
+        const library = candidates.find(candidate =>
+          candidate.updates.some(
+            update => update.path === 'packages/c/package.json'
+          )
+        )!;
+        expect(
+          library.updates.some(
+            update => update.path === 'packages/a/package.json'
+          )
+        ).to.be.false;
+        const changes = await github.buildChangeSet(library.updates, 'main');
+        expect(
+          JSON.parse(changes.get('.release-please-manifest.json')!.content!)
+        ).to.eql({...base, 'packages/c': '1.1.0'});
+      } finally {
+        repository.dispose();
+      }
+    });
     // A registry alias must not release consumers of an unrelated registry package.
     it('excludes registry aliases whose key matches a workspace package', async () => {
       const repository = new WorkspaceRepository(

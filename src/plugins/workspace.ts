@@ -189,8 +189,12 @@ export abstract class WorkspacePlugin<T> extends ManifestPlugin {
       newCandidates = await mergePlugin.run(newCandidates);
     }
 
+    // Merge returns the combined candidate first. Candidates after it have
+    // per-package separate pull requests and own only their manifest entry.
+    const combinedCandidate = this.merge ? newCandidates[0] : undefined;
     for (const candidate of newCandidates) {
-      const versionsMap = this.merge
+      const combined = candidate === combinedCandidate;
+      const versionsMap = combined
         ? updatedPathVersions
         : new Map(
             updatedPathVersions.has(candidate.path)
@@ -199,7 +203,7 @@ export abstract class WorkspacePlugin<T> extends ManifestPlugin {
           );
       if (
         versionsMap.size > 0 &&
-        (this.merge ||
+        (combined ||
           !candidate.pullRequest.updates.some(
             update => update.path === this.manifestPath
           ))
