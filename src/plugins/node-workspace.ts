@@ -89,7 +89,7 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
   private componentTagVersionsByComponent = new Map<string, Set<string>>();
   private componentTagVersionsLoaded = false;
   private componentByPath = new Map<string, string>();
-  private sharedChangelogPaths = new Set<string>();
+  private changelogWriters = new Map<string, string[]>();
 
   readonly updatePeerDependencies: boolean;
   constructor(
@@ -463,22 +463,18 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
     this.componentTagVersionsByComponent.clear();
     this.componentTagVersionsLoaded = false;
     this.componentByPath.clear();
-    this.sharedChangelogPaths.clear();
+    this.changelogWriters.clear();
     if (!this.merge) {
-      const componentsByChangelog = new Map<string, Set<string>>();
       for (const [path, strategy] of Object.entries(this.strategiesByPath)) {
         const component = (await strategy.getComponent()) || '';
         this.componentByPath.set(path, component);
         const changelogPath = this.changelogPathForPackage(path);
-        let components = componentsByChangelog.get(changelogPath);
-        if (!components) {
-          components = new Set();
-          componentsByChangelog.set(changelogPath, components);
+        const writers = this.changelogWriters.get(changelogPath);
+        if (writers) {
+          writers.push(component);
+        } else {
+          this.changelogWriters.set(changelogPath, [component]);
         }
-        components.add(component);
-      }
-      for (const [path, components] of componentsByChangelog) {
-        if (components.size > 1) this.sharedChangelogPaths.add(path);
       }
       for (const [name, {value: pkg, deps}] of graph) {
         const versions: VersionsMap = new Map();
@@ -503,6 +499,17 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
       }
     }
     return graph;
+  }
+
+  protected packageNamesToUpdate(
+    graph: DependencyGraph<Package>,
+    candidatesByPackage: Record<string, CandidateReleasePullRequest>
+  ): string[] {
+    // Without a strategy candidate, only pending dependency updates seed releases.
+    if (!this.merge && Object.keys(candidatesByPackage).length === 0) {
+      return [];
+    }
+    return super.packageNamesToUpdate(graph, candidatesByPackage);
   }
 
   protected buildGraphOrder(
@@ -616,7 +623,7 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
           (await this.releaseChangelogNotes(
             contents.parsedContent,
             component,
-            this.sharedChangelogPaths.has(changelogPath)
+            this.changelogWriters.get(changelogPath) ?? []
           ));
       } catch (error) {
         if (!(error instanceof FileNotFoundError)) throw error;
@@ -643,8 +650,16 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
   private async releaseChangelogNotes(
     changelog: string,
     component: string,
-    shared: boolean
+    writers: string[]
   ): Promise<string> {
+    const shared = writers.length > 1;
+    const componentIndex = writers.indexOf(component);
+    const identifiesWriter =
+      shared &&
+      !!component &&
+      componentIndex !== -1 &&
+      componentIndex === writers.lastIndexOf(component);
+    const canInferWriter = identifiesWriter && !writers.includes('');
     const lines = changelog.split('\n');
     const sections: string[] = [];
     let retaining = false;
@@ -666,13 +681,19 @@ export class NodeWorkspace extends WorkspacePlugin<Package> {
             .map(tag => TagName.parse(tag))
             .find(tag => !!tag?.component);
           if (tagged) {
-            retaining = tagged.component === component;
-          } else if (parsedHeading) {
+            retaining = identifiesWriter && tagged.component === component;
+          } else if (parsedHeading && canInferWriter) {
             await this.loadComponentTagVersions();
+            const version = parsedHeading.version.toString();
             retaining =
               this.componentTagVersionsByComponent
                 .get(component)
-                ?.has(parsedHeading.version.toString()) === true;
+                ?.has(version) === true &&
+              !writers.some(
+                writer =>
+                  writer !== component &&
+                  this.componentTagVersionsByComponent.get(writer)?.has(version)
+              );
           } else {
             retaining = false;
           }

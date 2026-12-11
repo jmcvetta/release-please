@@ -178,6 +178,75 @@ describe('Plugin compatibility', () => {
         repository.dispose();
       }
     });
+    for (const componentTags of [true, false]) {
+      it(`ignores ambiguous shared changelog sections with component tags ${
+        componentTags ? 'enabled' : 'disabled'
+      }`, async () => {
+        const repository = new WorkspaceRepository(
+          github,
+          sandbox,
+          'workspace:^',
+          true,
+          ['autorelease: pending'],
+          '1.0.0',
+          '# Changelog\n\n## 1.0.0\n\n* c bumped to 1.1.0\n',
+          true
+        );
+        try {
+          if (!componentTags) {
+            const config = repository.json('release-please-config.json');
+            for (const name of ['a', 'b']) {
+              config.packages[`packages/${name}`]['include-component-in-tag'] =
+                false;
+            }
+            repository.write(
+              'release-please-config.json',
+              JSON.stringify(config)
+            );
+            repository.commit('chore: disable consumer component tags');
+            repository.git('tag', 'v1.0.0');
+          }
+          repository.change('c', 'feat: add library feature');
+          const candidates = await (
+            await repository.manifest()
+          ).buildPullRequests();
+          const consumer = candidates.find(candidate =>
+            candidate.updates.some(
+              update => update.path === 'packages/a/package.json'
+            )
+          );
+          expect(consumer?.body.toString()).to.include('c bumped to 1.1.0');
+        } finally {
+          repository.dispose();
+        }
+      });
+    }
+    it('applies updateAllPackages only when a Node strategy has a release', async () => {
+      const repository = new WorkspaceRepository(github, sandbox);
+      try {
+        const config = repository.json('release-please-config.json');
+        config.plugins[0].updateAllPackages = true;
+        repository.write('release-please-config.json', JSON.stringify(config));
+        repository.commit('chore: enable updates for all workspace packages');
+        expect(await (await repository.manifest()).buildPullRequests()).to.eql(
+          []
+        );
+
+        repository.change('c', 'feat: add library feature');
+        await (await repository.manifest()).createPullRequests();
+        expect(repository.open('unrelated').title).to.include('1.0.1');
+        repository.merge(repository.open('c'));
+        await (await repository.manifest()).createReleases();
+        const pending = await (await repository.manifest()).buildPullRequests();
+        expect(
+          pending
+            .map(candidate => candidate.body.releaseData[0].component)
+            .sort()
+        ).to.eql(['a', 'b']);
+      } finally {
+        repository.dispose();
+      }
+    });
     it('retains acknowledgments in the consumer shared changelog section', async () => {
       const repository = new WorkspaceRepository(
         github,

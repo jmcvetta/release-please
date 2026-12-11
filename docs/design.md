@@ -283,20 +283,22 @@ packages. Their declarations remain unchanged in package files and lockfiles.
 match workspace package names, because the alias can resolve to another package.
 Combined-mode graph behavior is unchanged.
 
-When consumers share a `changelogPath`, the plugin scopes versioned sections
-to the owning component using component tags in the heading or compare link.
-For headings without a component tag, it retains only versions present in that
-component's tags. If shared changelog headings and tags contain no component
-information, those sections are excluded conservatively; acknowledgment then
-falls back to release notes and the consumer's package state.
+When configured packages share a `changelogPath`, the plugin scopes versioned
+sections to one writer using the component tag in the heading or compare link.
+For headings without a component tag, it uses release tags only when every
+writer has component tags and the version identifies a single writer. If
+ownership is ambiguous, acknowledgment falls back to release notes and the
+consumer's package state.
 When scanning a component-specific changelog, a later unversioned level-two
 heading ends the release section, so notes below it cannot acknowledge a
 dependency update.
 
 The workspace pass also runs without a new Node candidate. A library that was
-released first can therefore keep its pending consumers current. A consumer
-that already acknowledged that library version does not receive another
-dependency-only release. Versions already available at the consumer's latest
+released first can therefore keep its pending consumers current. In separate
+mode, `updateAllPackages` applies only when a Node strategy proposes a release;
+without one, only consumers with pending dependency updates are selected. A
+consumer that already acknowledged that library version does not receive
+another dependency-only release. Versions already available at the consumer's latest
 release are also acknowledged, so an old release outside a concrete range does
 not force dependency-only releases on every run. Independent releasable
 commits still create releases.
